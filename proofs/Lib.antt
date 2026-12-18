@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from Rattle.automata.specs use cell, row
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from RattleGenerated.Prelude use List, [], ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use ap
+
+-- One more cell of the next generation. `i + 1` and `suc i` are equal, but not by computation.
+pub row-next : (rule : ℕ) (cells : List ℕ) (i : ℕ) → row rule cells (i + 1) ≡ row rule cells i ++ [ cell rule cells i ]
+row-next rule cells i =
+    let next : i + 1 ≡ suc i = omega in
+    ap (λ n. row rule cells n) next
+
+pub ruleset default_tactic = (auto, with_elements, row-next)

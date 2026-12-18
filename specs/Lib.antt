@@ -1,0 +1,29 @@
+-- What one generation of an elementary cellular automaton means, over lists of naturals.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_and, cond, eqb, length, List, [], ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌++◌, ◌∷◌
+from native.List use get_or
+
+-- The low bit of cell `i`, or 0 past the end.
+abbrev pub at : List ℕ → ℕ → ℕ
+at cells i = bit_and (get_or cells i 0) 1
+
+-- The neighbours. Outside the row, everything is 0.
+abbrev pub left : List ℕ → ℕ → ℕ
+left cells i = cond (eqb i 0) 0 (at cells (i - 1))
+
+abbrev pub right : List ℕ → ℕ → ℕ
+right cells i = cond (eqb (i + 1) (length cells)) 0 (at cells (i + 1))
+
+-- Which of the eight cases the neighbourhood is, from 0 (all off) to 7 (all on).
+abbrev pub pattern : List ℕ → ℕ → ℕ
+pattern cells i = left cells i * 4 + at cells i * 2 + right cells i
+
+-- The rule's byte is its truth table: bit `pattern` is the next state.
+abbrev pub cell : ℕ → List ℕ → ℕ → ℕ
+cell rule cells i = bit_and (rule / 2 ^ pattern cells i) 1
+
+-- The first `n` cells of the next generation.
+abbrev pub row : ℕ → List ℕ → ℕ → List ℕ
+row rule cells zero = []
+row rule cells (suc n) = row rule cells n ++ [ cell rule cells n ]

@@ -1,0 +1,59 @@
+//! Wolfram's elementary cellular automata, with a proof that `step` follows the rule.
+//!
+//! A row is a line of cells, each 0 or 1. Each generation, a cell looks at itself and its two
+//! neighbours (cells past either end count as 0). Those three bits make a number from 0 to 7, and
+//! bit number `pattern` of the rule's byte is the cell's next state.
+
+#![targets("x86_64-linux")]
+
+/// The next generation. Its contract says that cell `i` of the result is `specs.cell rule cells i`,
+/// for every `i`, and that the row keeps its width.
+#[total]
+pub fn step(rule: u8, cells: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.row rule cells.now (length cells.now) }
+{
+    let n = cells.len();
+    let mut next = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let left = if i == 0 { 0 } else { cells[i - 1] & 1 };
+        let centre = cells[i] & 1;
+        let right = if i + 1 == n { 0 } else { cells[i + 1] & 1 };
+        let pattern = left * 4 + centre * 2 + right;
+        next.push((rule >> pattern) & 1);
+        i += 1;
+    }
+    next
+}
+
+const WIDTH: usize = 79;
+const GENERATIONS: usize = 32;
+
+#[unconfined]
+fn draw(rule: u8, seed_at: usize) {
+    println!("Rule {}", rule);
+    let mut cells = Vec::new();
+    let mut i = 0;
+    while i < WIDTH {
+        cells.push(if i == seed_at { 1 } else { 0 });
+        i += 1;
+    }
+    let mut generation = 0;
+    while generation < GENERATIONS {
+        let mut line = String::new();
+        for &cell in cells.as_slice() {
+            line.push(if cell == 1 { '#' } else { ' ' });
+        }
+        println!("|{}|", line);
+        cells = step(rule, cells.as_slice());
+        generation += 1;
+    }
+    println!();
+}
+
+#[unconfined]
+fn main() {
+    draw(90, WIDTH / 2);
+    draw(30, WIDTH / 2);
+    draw(110, WIDTH - 1);
+}

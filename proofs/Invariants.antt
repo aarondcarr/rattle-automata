@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.automata.crate.given use step-given
+from Rattle.automata.specs use row
+from RattleGenerated.Prelude use length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub step {𝓁} : step-given {𝓁, _}
+step = record {
+  loop-i = λ now. (now.next ≡ row now.rule now.cells.now now.i) × (now.i ≤ length now.cells.now) × (now.n ≡ length now.cells.now);
+  loop-i-measure = λ now. length now.cells - now.i;
+}
