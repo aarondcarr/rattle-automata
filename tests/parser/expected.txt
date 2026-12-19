@@ -1,0 +1,7 @@
+arm_hint_char.rt: rejected: error: expected a pattern
+arm_hint_int.control.rt: accepted
+ensures_after_impl.control.rt: accepted
+for_after_impl.rt: rejected: error: expected another token
+for_after_type.control.rt: accepted
+supertrait_spec.rt: rejected: error: expected `{`
+supertrait_spec_plus.control.rt: accepted

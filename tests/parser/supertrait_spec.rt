@@ -1,0 +1,3 @@
+// Issue anthropics/rattle#53, case 2: a lone supertrait named `spec`.
+pub trait spec {}
+pub trait Shown: spec {}

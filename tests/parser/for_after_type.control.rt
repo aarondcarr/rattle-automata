@@ -1,0 +1,2 @@
+// Control for case 3: a `for` target clause after a plain return type.
+pub asm fn f() -> u8 for "x86-64-v3" { ⊤ } { 1u8 }

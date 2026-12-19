@@ -1,0 +1,8 @@
+// Issue anthropics/rattle#53, case 1: a hint before a char pattern in a match arm.
+pub fn f(c: char) -> u8 {
+    match c {
+        #[allow(unreachable_patterns)]
+        'a' => 1,
+        _ => 0,
+    }
+}

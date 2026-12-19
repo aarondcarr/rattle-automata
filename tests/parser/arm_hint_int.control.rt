@@ -1,0 +1,8 @@
+// Control for case 1: the same hint before an integer pattern.
+pub fn f(n: u8) -> u8 {
+    match n {
+        #[allow(unreachable_patterns)]
+        1 => 1,
+        _ => 0,
+    }
+}

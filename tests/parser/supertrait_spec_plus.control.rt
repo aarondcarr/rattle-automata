@@ -1,0 +1,4 @@
+// Control for case 2: the same supertrait, followed by another bound.
+// The issue writes `spec + Sized`. Rattle refuses `Sized` after parsing, so this uses `Copy`.
+pub trait spec {}
+pub trait Shown: spec + Copy {}

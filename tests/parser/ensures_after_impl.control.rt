@@ -1,0 +1,2 @@
+// Control for case 3: an `ensures` clause after `impl Trait` bounds.
+pub fn f() -> impl Copy ensures { ⊤ } { 1u8 }

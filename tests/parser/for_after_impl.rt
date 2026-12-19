@@ -1,0 +1,3 @@
+// Issue anthropics/rattle#53, case 3: a `for` target clause after `impl Trait` bounds.
+// Only an `asm fn` may have a `for` clause, so the cases use one.
+pub asm fn f() -> impl Copy for "x86-64-v3" { ⊤ } { 1u8 }
