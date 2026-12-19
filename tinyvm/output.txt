@@ -1,0 +1,15 @@
+factorial with n = 5
+  direct:  finished, result 120
+  machine: finished, result 120
+factorial with n = 20
+  direct:  finished, result 2432902008176640000
+  machine: finished, result 2432902008176640000
+sum of squares up to n with n = 100
+  direct:  finished, result 338350
+  machine: finished, result 338350
+a loop that never ends with n = 0
+  direct:  out of fuel
+  machine: out of fuel
+a write to a variable that isn't there with n = 3
+  direct:  crashed
+  machine: crashed

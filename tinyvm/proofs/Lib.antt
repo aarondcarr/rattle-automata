@@ -1,0 +1,476 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back
+from Rattle.tinyvm.crate.needs use execute-returns-clause-means-goal
+from Rattle.tinyvm.specs use
+    ending_of, exhausted, outcome_of,
+    Outcome, Result, State, apply, apply_both, assigned, back, below, breaks, chain, choose, compile,
+    compile_stmt, crashed, ends, eval, exec, failed, finished, going, keep, kept, looped, machine, more_loops,
+    rewind, run_on, settle, skip_if_zero, starves, step, stored, top, unless_over, with_value, Agrees
+from Rattle.tinyvm.types use
+    Apply, Assign, Bin, Expr, If, Instr, Jump, JumpIfZero, LoopIfNonZero, Num, Op, Seq, Skip, Stmt, Store,
+    Var, While
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, length, take, ℕ, ⊤, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use drop_left, elements, get_elem?-eq-none, length-append, take_left
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ---- The stack: its top is the last word.
+
+pub top-last : (stack : List ℕ) (x : ℕ) → top (stack ++ [ x ]) ≡ Some x
+top-last stack x =
+    let at : length (stack ++ [ x ]) - 1 ≡ length stack + 0 = omega (length-append stack [ x ]) in
+    at_back stack [ x ] (length (stack ++ [ x ]) - 1) 0 at
+
+pub below-last : (stack : List ℕ) (x : ℕ) → below (stack ++ [ x ]) ≡ stack
+below-last stack x =
+    let at : length (stack ++ [ x ]) - 1 ≡ length stack = omega (length-append stack [ x ]) in
+    ap (λ n. take n (stack ++ [ x ])) at ∙ take_left stack [ x ]
+
+-- ---- Each instruction that takes words, on a stack that ends in them
+
+pub applies : (total left : ℕ) (op : Op) (stack vars : List ℕ) (a b : ℕ)
+    → step total left (Apply op) ((stack ++ [ a ]) ++ [ b ]) vars ≡ going zero (stack ++ [ apply op a b ]) vars
+applies _ _ op stack _ a b =
+    rw (top-last (stack ++ [ a ]) b, below-last (stack ++ [ a ]) b, top-last stack a, below-last stack a) refl
+
+pub branches : (total left n : ℕ) (stack vars : List ℕ) (value : ℕ)
+    → step total left (JumpIfZero n) (stack ++ [ value ]) vars ≡ going (skip_if_zero n value) stack vars
+branches _ _ _ stack _ value = rw (top-last stack value, below-last stack value) refl
+
+pub stores : (total left i : ℕ) (stack vars : List ℕ) (value : ℕ)
+    → step total left (Store i) (stack ++ [ value ]) vars ≡ keep stack (stored i vars value)
+stores _ _ _ stack _ value = rw (top-last stack value, below-last stack value) refl
+
+pub rewinds : (total left n : ℕ) (stack vars : List ℕ) (value : ℕ)
+    → step total left (LoopIfNonZero n) (stack ++ [ value ]) vars ≡ rewind total left n stack vars (Some value)
+rewinds _ _ _ stack _ value = rw (top-last stack value, below-last stack value) refl
+
+-- ---- One pass, on code in pieces
+
+-- A failed pass stays failed, and one that goes back does nothing more.
+pub run_on-failed : (total : ℕ) (code : List Instr) → run_on total code failed ≡ failed
+run_on-failed _ [] = refl
+run_on-failed _ (_ ∷ _) = refl
+
+pub run_on-back : (total : ℕ) (code : List Instr) (left : ℕ) (stack vars : List ℕ)
+    → run_on total code (back left stack vars) ≡ back left stack vars
+run_on-back _ [] _ _ _ = refl
+run_on-back _ (_ ∷ _) _ _ _ = refl
+
+-- A jump over a piece of code lands just after it.
+pub skips : (total : ℕ) (code after : List Instr) (stack vars : List ℕ)
+    → run_on total (code ++ after) (going (length code) stack vars) ≡ run_on total after (going zero stack vars)
+skips _ [] _ _ _ = refl
+skips total (_ ∷ code) after stack vars = skips total code after stack vars
+
+-- `Jump` over a piece of code, after a result.
+jumps_over : (total : ℕ) (code after : List Instr) (stack vars : List ℕ) (result : Option ℕ)
+    → run_on total (Jump (length code) ∷ (code ++ after)) (with_value stack vars result)
+      ≡ run_on total after (with_value stack vars result)
+jumps_over total _ after _ _ None = sym (run_on-failed total after)
+jumps_over total code after stack vars (Some value) = skips total code after (stack ++ [ value ]) vars
+
+-- ---- Expressions are compiled correctly.
+
+then_applies : (total : ℕ) (vars : List ℕ) (op : Op) (code after : List Instr) (stack : List ℕ)
+    (left right : Option ℕ)
+    → ((under : List ℕ)
+        → run_on total (code ++ (Apply op ∷ after)) (going zero under vars)
+          ≡ run_on total (Apply op ∷ after) (with_value under vars right))
+    → run_on total (code ++ (Apply op ∷ after)) (with_value stack vars left)
+      ≡ run_on total after (with_value stack vars (apply_both op left right))
+then_applies total _ op code after _ None _ _ =
+    run_on-failed total (code ++ (Apply op ∷ after)) ∙ sym (run_on-failed total after)
+then_applies total _ _ _ after stack (Some a) None right_runs =
+    right_runs (stack ++ [ a ]) ∙ sym (run_on-failed total after)
+then_applies total vars op _ after stack (Some a) (Some b) right_runs =
+    right_runs (stack ++ [ a ])
+    ∙ ap (run_on total after) (applies total (suc (length after)) op stack vars a b)
+
+then_chooses : (total : ℕ) (vars : List ℕ) (then_code else_code after : List Instr) (stack : List ℕ)
+    (condition then otherwise : Option ℕ)
+    → ((rest : List Instr) (under : List ℕ)
+        → run_on total (then_code ++ rest) (going zero under vars) ≡ run_on total rest (with_value under vars then))
+    → ((under : List ℕ)
+        → run_on total (else_code ++ after) (going zero under vars)
+          ≡ run_on total after (with_value under vars otherwise))
+    → run_on total
+        (JumpIfZero (length (then_code ++ [ Jump (length else_code) ]))
+          ∷ (((then_code ++ [ Jump (length else_code) ]) ++ else_code) ++ after))
+        (with_value stack vars condition)
+      ≡ run_on total after (with_value stack vars (choose condition then otherwise))
+then_chooses total _ _ _ after _ None _ _ _ _ = sym (run_on-failed total after)
+then_chooses total vars then_code else_code after stack (Some zero) _ _ _ else_runs =
+    let then_part = then_code ++ [ Jump (length else_code) ] in
+    let rest = (then_part ++ else_code) ++ after in
+    ap (run_on total rest) (branches total (suc (length rest)) (length then_part) stack vars zero)
+    ∙ ap (λ code. run_on total code (going (length then_part) stack vars)) (append_assoc then_part else_code after)
+    ∙ skips total then_part (else_code ++ after) stack vars
+    ∙ else_runs stack
+then_chooses total vars then_code else_code after stack (Some (suc value)) then _ then_runs _ =
+    let then_part = then_code ++ [ Jump (length else_code) ] in
+    let rest = (then_part ++ else_code) ++ after in
+    let shape : rest ≡ then_code ++ (Jump (length else_code) ∷ (else_code ++ after)) = grind (append_assoc) in
+    ap (run_on total rest) (branches total (suc (length rest)) (length then_part) stack vars (suc value))
+    ∙ ap (λ code. run_on total code (going zero stack vars)) shape
+    ∙ then_runs (Jump (length else_code) ∷ (else_code ++ after)) stack
+    ∙ jumps_over total else_code after stack vars then
+
+-- On any stack and any variables, an expression's code adds the expression's value on top and
+-- goes on with the code after it, and it fails exactly when the expression has no value.
+pub correct : (total : ℕ) (vars : List ℕ) (e : Expr) (after : List Instr) (stack : List ℕ)
+    → run_on total (compile e ++ after) (going zero stack vars)
+      ≡ run_on total after (with_value stack vars (eval vars e))
+correct _ _ (Num _) _ _ = refl
+correct _ _ (Var _) _ _ = refl
+correct total vars (Bin op a b) after stack =
+    let shape : compile (Bin op a b) ++ after ≡ compile a ++ (compile b ++ (Apply op ∷ after)) =
+        grind (append_assoc) in
+    ap (λ code. run_on total code (going zero stack vars)) shape
+    ∙ correct total vars a (compile b ++ (Apply op ∷ after)) stack
+    ∙ then_applies total vars op (compile b) after stack (eval vars a) (eval vars b)
+        (λ under. correct total vars b (Apply op ∷ after) under)
+correct total vars (If c a b) after stack =
+    let then_part = compile a ++ [ Jump (length (compile b)) ] in
+    let shape : compile (If c a b) ++ after
+        ≡ compile c ++ (JumpIfZero (length then_part) ∷ ((then_part ++ compile b) ++ after)) =
+        grind (append_assoc) in
+    ap (λ code. run_on total code (going zero stack vars)) shape
+    ∙ correct total vars c (JumpIfZero (length then_part) ∷ ((then_part ++ compile b) ++ after)) stack
+    ∙ then_chooses total vars (compile a) (compile b) after stack (eval vars c) (eval vars a) (eval vars b)
+        (λ rest under. correct total vars a rest under) (λ under. correct total vars b after under)
+
+-- ---- Programs are compiled correctly.
+
+-- What it is for the machine to do what a result says, from the state `start` in the code
+-- `whole`, with `after` as the code that follows and `stack` under what it uses. With enough fuel
+-- for the loops, it comes to the code that follows with the result's variables, or it crashes if
+-- the result breaks. A result that starves says nothing.
+abbrev Sim : Result → List Instr → State → List Instr → List ℕ → Type 0
+Sim starves _ _ _ _ = ⊤
+Sim (breaks loops) whole start _ _ = (fuel : ℕ) → settle (loops + fuel) whole start ≡ crashed
+Sim (ends loops vars) whole start after stack =
+    (fuel : ℕ)
+    → settle (loops + fuel) whole start ≡ settle fuel whole (run_on (length whole) after (going zero stack vars))
+
+-- From an equal state.
+sim_from : (r : Result) (whole : List Instr) (start start' : State) (after : List Instr) (stack : List ℕ)
+    → start' ≡ start → Sim r whole start after stack → Sim r whole start' after stack
+sim_from starves _ _ _ _ _ _ _ = tt
+sim_from (breaks loops) whole _ _ _ _ same sim = λ fuel. ap (settle (loops + fuel) whole) same ∙ sim fuel
+sim_from (ends loops _) whole _ _ _ _ same sim = λ fuel. ap (settle (loops + fuel) whole) same ∙ sim fuel
+
+-- With no loops, the machine is there in the same pass.
+at_once : (whole : List Instr) (start finish : State) (fuel : ℕ) → start ≡ finish
+    → settle (zero + fuel) whole start ≡ settle fuel whole finish
+at_once whole start _ fuel same =
+    let none : zero + fuel ≡ fuel = omega in
+    ap (λ k. settle k whole start) none ∙ ap (settle fuel whole) same
+
+-- After `n` loops that bring the machine to `mid`.
+more_sim : (n : ℕ) (r : Result) (whole : List Instr) (start mid : State) (after : List Instr) (stack : List ℕ)
+    → ((fuel : ℕ) → settle (n + fuel) whole start ≡ settle fuel whole mid)
+    → Sim r whole mid after stack
+    → Sim (more_loops n r) whole start after stack
+more_sim _ starves _ _ _ _ _ _ _ = tt
+more_sim n (breaks loops) whole start _ _ _ first sim = λ fuel.
+    let sum : (n + loops) + fuel ≡ n + (loops + fuel) = omega in
+    ap (λ k. settle k whole start) sum ∙ first (loops + fuel) ∙ sim fuel
+more_sim n (ends loops _) whole start _ _ _ first sim = λ fuel.
+    let sum : (n + loops) + fuel ≡ n + (loops + fuel) = omega in
+    ap (λ k. settle k whole start) sum ∙ first (loops + fuel) ∙ sim fuel
+
+-- One piece of code and then the next.
+chain_sim : (r : Result) (next : List ℕ → Result) (whole : List Instr) (start : State)
+    (between after : List Instr) (stack : List ℕ)
+    → Sim r whole start between stack
+    → ((vars : List ℕ) → Sim (next vars) whole (run_on (length whole) between (going zero stack vars)) after stack)
+    → Sim (chain r next) whole start after stack
+chain_sim starves _ _ _ _ _ _ _ _ = tt
+chain_sim (breaks _) _ _ _ _ _ _ sim _ = sim
+chain_sim (ends loops vars) next whole start between after stack sim rest =
+    more_sim loops (next vars) whole start (run_on (length whole) between (going zero stack vars)) after stack
+      sim (rest vars)
+
+-- `Store`.
+kept_sim : (new : Option (List ℕ)) (whole : List Instr) (start : State) (after : List Instr) (stack : List ℕ)
+    → start ≡ run_on (length whole) after (keep stack new)
+    → Sim (kept new) whole start after stack
+kept_sim None whole start after _ same = λ fuel.
+    at_once whole start failed fuel (same ∙ run_on-failed (length whole) after)
+kept_sim (Some vars) whole start after stack same = λ fuel.
+    at_once whole start (run_on (length whole) after (going zero stack vars)) fuel same
+
+assigned_sim : (i : ℕ) (vars : List ℕ) (value : Option ℕ) (whole : List Instr) (start : State)
+    (after : List Instr) (stack : List ℕ)
+    → start ≡ run_on (length whole) (Store i ∷ after) (with_value stack vars value)
+    → Sim (assigned i vars value) whole start after stack
+assigned_sim _ _ None whole start _ _ same = λ fuel. at_once whole start failed fuel same
+assigned_sim i vars (Some value) whole start after stack same =
+    kept_sim (stored i vars value) whole start after stack
+      (same ∙ ap (run_on (length whole) after) (stores (length whole) (suc (length after)) i stack vars value))
+
+-- `LoopIfNonZero`, after the condition's result. `loop` is the code that it goes back to, and
+-- `round` is what that code does.
+looped_sim : (condition : Option ℕ) (vars : List ℕ) (round : Result) (whole : List Instr) (start : State)
+    (n : ℕ) (loop after : List Instr) (stack : List ℕ)
+    → start ≡ run_on (length whole) (LoopIfNonZero n ∷ after) (with_value stack vars condition)
+    → (suc (length after) + n) - length whole ≡ zero
+    → drop (length whole - (suc (length after) + n)) whole ≡ loop
+    → Sim round whole (run_on (length whole) loop (going zero stack vars)) after stack
+    → Sim (looped condition vars round) whole start after stack
+looped_sim None _ _ whole start _ _ _ _ same _ _ _ = λ fuel. at_once whole start failed fuel same
+looped_sim (Some zero) vars _ whole start n _ after stack same _ _ _ = λ fuel.
+    at_once whole start (run_on (length whole) after (going zero stack vars)) fuel
+      (same ∙ ap (run_on (length whole) after) (rewinds (length whole) (suc (length after)) n stack vars zero))
+looped_sim (Some (suc value)) vars round whole start n loop after stack same fits restarts sim =
+    let total = length whole in
+    let left = suc (length after) + n in
+    let goes : start ≡ back left stack vars =
+        same
+        ∙ ap (run_on total after) (rewinds total (suc (length after)) n stack vars (suc value))
+        ∙ ap (λ over. run_on total after (unless_over over (back left stack vars))) fits
+        ∙ run_on-back total after left stack vars in
+    more_sim 1 round whole start (run_on total loop (going zero stack vars)) after stack
+      (λ fuel.
+        let one : 1 + fuel ≡ suc fuel = omega in
+        ap (λ k. settle k whole start) one
+        ∙ ap (settle (suc fuel) whole) goes
+        ∙ ap (λ code. settle fuel whole (run_on total code (going zero stack vars))) restarts)
+      sim
+
+-- In any code that holds a program's code, from any stack: the machine does what the program
+-- means.
+sim : (depth : ℕ) (program : Stmt) (whole before after : List Instr) (stack vars : List ℕ)
+    → whole ≡ before ++ (compile_stmt program ++ after)
+    → Sim (exec depth program vars) whole
+        (run_on (length whole) (compile_stmt program ++ after) (going zero stack vars)) after stack
+sim zero _ _ _ _ _ _ _ = tt
+sim (suc _) Skip whole _ after stack vars _ = λ fuel.
+    at_once whole (run_on (length whole) after (going zero stack vars))
+      (run_on (length whole) after (going zero stack vars)) fuel refl
+sim (suc _) (Assign i e) whole _ after stack vars _ =
+    assigned_sim i vars (eval vars e) whole
+      (run_on (length whole) ((compile e ++ [ Store i ]) ++ after) (going zero stack vars)) after stack
+      (ap (λ code. run_on (length whole) code (going zero stack vars)) (append_assoc (compile e) [ Store i ] after)
+       ∙ correct (length whole) vars e (Store i ∷ after) stack)
+sim (suc depth) (Seq a b) whole before after stack vars at =
+    let total = length whole in
+    let first = compile_stmt a in
+    let second = compile_stmt b in
+    let at_first : whole ≡ before ++ (first ++ (second ++ after)) =
+        at ∙ ap (λ code. before ++ code) (append_assoc first second after) in
+    let at_second : whole ≡ (before ++ first) ++ (second ++ after) =
+        at_first ∙ sym (append_assoc before first (second ++ after)) in
+    sim_from (chain (exec depth a vars) (exec depth b)) whole
+      (run_on total (first ++ (second ++ after)) (going zero stack vars))
+      (run_on total ((first ++ second) ++ after) (going zero stack vars)) after stack
+      (ap (λ code. run_on total code (going zero stack vars)) (append_assoc first second after))
+      (chain_sim (exec depth a vars) (exec depth b) whole
+        (run_on total (first ++ (second ++ after)) (going zero stack vars)) (second ++ after) after stack
+        (sim depth a whole before (second ++ after) stack vars at_first)
+        (λ vars'. sim depth b whole (before ++ first) after stack vars' at_second))
+sim (suc depth) (While c body) whole before after stack vars at =
+    let total = length whole in
+    let inner = compile_stmt body in
+    let n = length (inner ++ compile c) in
+    let last = LoopIfNonZero n in
+    let tail = compile c ++ (last ∷ after) in
+    let loop = (inner ++ compile c) ++ (last ∷ after) in
+    let before_loop = before ++ [ Jump (length inner) ] in
+    let here : ((inner ++ compile c) ++ [ last ]) ++ after ≡ inner ++ tail = grind (append_assoc) in
+    let loop_is : loop ≡ inner ++ tail = append_assoc inner (compile c) (last ∷ after) in
+    let at_loop : whole ≡ before_loop ++ loop = grind (at, append_assoc) in
+    let at_body : whole ≡ before_loop ++ (inner ++ tail) = at_loop ∙ ap (λ code. before_loop ++ code) loop_is in
+    let enters : (vars' : List ℕ)
+        → run_on total (compile_stmt (While c body) ++ after) (going zero stack vars')
+          ≡ run_on total tail (going zero stack vars') =
+        λ vars'.
+          ap (λ code. run_on total code (going (length inner) stack vars')) here
+          ∙ skips total inner tail stack vars' in
+    let sizes : length whole ≡ length before_loop + (n + suc (length after)) =
+        ap length at_loop ∙ length-append before_loop loop
+        ∙ ap (λ k. length before_loop + k) (length-append (inner ++ compile c) (last ∷ after)) in
+    let fits : (suc (length after) + n) - length whole ≡ zero = omega (sizes) in
+    let amount : length whole - (suc (length after) + n) ≡ length before_loop = omega (sizes) in
+    let restarts : drop (length whole - (suc (length after) + n)) whole ≡ loop =
+        ap (λ k. drop k whole) amount ∙ ap (drop (length before_loop)) at_loop ∙ drop_left before_loop loop in
+    let round : Sim (chain (exec depth body vars) (exec depth (While c body))) whole
+        (run_on total loop (going zero stack vars)) after stack =
+        sim_from (chain (exec depth body vars) (exec depth (While c body))) whole
+          (run_on total (inner ++ tail) (going zero stack vars)) (run_on total loop (going zero stack vars))
+          after stack
+          (ap (λ code. run_on total code (going zero stack vars)) loop_is)
+          (chain_sim (exec depth body vars) (exec depth (While c body)) whole
+            (run_on total (inner ++ tail) (going zero stack vars)) tail after stack
+            (sim depth body whole before_loop tail stack vars at_body)
+            (λ vars'.
+              sim_from (exec depth (While c body) vars') whole
+                (run_on total (compile_stmt (While c body) ++ after) (going zero stack vars'))
+                (run_on total tail (going zero stack vars')) after stack
+                (sym (enters vars'))
+                (sim depth (While c body) whole before after stack vars' at))) in
+    looped_sim (eval vars c) vars (chain (exec depth body vars) (exec depth (While c body))) whole
+      (run_on total (compile_stmt (While c body) ++ after) (going zero stack vars)) n loop after stack
+      (enters vars ∙ correct total vars c (last ∷ after) stack)
+      fits restarts round
+
+-- ---- The theorem
+
+-- From a result of `sim` on a whole program to what a run gives.
+agrees_from : (r : Result) (code : List Instr) (start : State) (fuel : ℕ)
+    → Sim r code start [] [] → Agrees r fuel (settle fuel code start)
+agrees_from starves _ _ _ _ = tt
+agrees_from (breaks loops) code start fuel sim = λ enough.
+    let split : fuel ≡ loops + (fuel - loops) = omega (enough) in
+    ap (λ k. settle k code start) split ∙ sim (fuel - loops)
+agrees_from (ends loops _) code start fuel sim = λ enough.
+    let split : fuel ≡ loops + (fuel - loops) = omega (enough) in
+    ap (λ k. settle k code start) split ∙ sim (fuel - loops)
+
+-- If a program ends with some variables, then the machine, on the program's code and with
+-- enough fuel for the loops, finishes with the same variables. If the program breaks, the
+-- machine crashes.
+pub agrees : (depth : ℕ) (program : Stmt) (vars : List ℕ) (fuel : ℕ)
+    → Agrees (exec depth program vars) fuel (machine fuel (compile_stmt program) vars)
+agrees depth program vars fuel =
+    let code = compile_stmt program in
+    let total = length code in
+    agrees_from (exec depth program vars) code (run_on total code (going zero [] vars)) fuel
+      (sim_from (exec depth program vars) code
+        (run_on total (code ++ []) (going zero [] vars)) (run_on total code (going zero [] vars)) [] []
+        (ap (λ list. run_on total list (going zero [] vars)) (sym (append-nil code)))
+        (sim depth program code [] [] [] vars (sym (append-nil code))))
+
+-- To an equal outcome.
+agrees_to : (r : Result) (fuel : ℕ) (outcome outcome' : Outcome)
+    → outcome ≡ outcome' → Agrees r fuel outcome → Agrees r fuel outcome'
+agrees_to starves _ _ _ _ _ = tt
+agrees_to (breaks _) _ _ _ same agreed = λ enough. sym same ∙ agreed enough
+agrees_to (ends _ _) _ _ _ same agreed = λ enough. sym same ∙ agreed enough
+
+-- ---- Facts for the code's own goals
+
+pub skip_if_zero-positive : (n value : ℕ) → 0 < value → skip_if_zero n value ≡ 0
+skip_if_zero-positive _ zero positive = absurd (omega (positive))
+skip_if_zero-positive _ (suc _) _ = refl
+
+pub choose-positive : (value : ℕ) (then otherwise : Option ℕ) → 0 < value
+    → choose (Some value) then otherwise ≡ then
+choose-positive zero _ _ positive = absurd (omega (positive))
+choose-positive (suc _) _ _ _ = refl
+
+pub rewind-positive : (total left n : ℕ) (rest vars : List ℕ) (value : ℕ) → 0 < value
+    → rewind total left n rest vars (Some value) ≡ unless_over ((left + n) - total) (back (left + n) rest vars)
+rewind-positive _ _ _ _ _ zero positive = absurd (omega (positive))
+rewind-positive _ _ _ _ _ (suc _) _ = refl
+
+pub unless_over-fits : (over : ℕ) (state : State) → over ≡ 0 → unless_over over state ≡ state
+unless_over-fits zero _ _ = refl
+unless_over-fits (suc _) _ fits = absurd (omega (fits))
+
+pub unless_over-over : (over : ℕ) (state : State) → 0 < over → unless_over over state ≡ failed
+unless_over-over zero _ positive = absurd (omega (positive))
+unless_over-over (suc _) _ _ = refl
+
+-- `exec`, one level down.
+pub exec-skip : (depth : ℕ) (vars : List ℕ) → 0 < depth → exec depth Skip vars ≡ ends zero vars
+exec-skip zero _ positive = absurd (omega (positive))
+exec-skip (suc _) _ _ = refl
+
+pub exec-assign : (depth i : ℕ) (e : Expr) (vars : List ℕ) → 0 < depth
+    → exec depth (Assign i e) vars ≡ assigned i vars (eval vars e)
+exec-assign zero _ _ _ positive = absurd (omega (positive))
+exec-assign (suc _) _ _ _ _ = refl
+
+pub exec-seq : (depth : ℕ) (a b : Stmt) (vars : List ℕ) → 0 < depth
+    → exec depth (Seq a b) vars ≡ chain (exec (depth - 1) a vars) (exec (depth - 1) b)
+exec-seq zero _ _ _ positive = absurd (omega (positive))
+exec-seq (suc depth) a b vars _ =
+    let less : depth ≡ suc depth - 1 = omega in
+    ap (λ k. chain (exec k a vars) (exec k b)) less
+
+pub exec-while : (depth : ℕ) (c : Expr) (body : Stmt) (vars : List ℕ) → 0 < depth
+    → exec depth (While c body) vars
+      ≡ looped (eval vars c) vars (chain (exec (depth - 1) body vars) (exec (depth - 1) (While c body)))
+exec-while zero _ _ _ positive = absurd (omega (positive))
+exec-while (suc depth) c body vars _ =
+    let less : depth ≡ suc depth - 1 = omega in
+    ap (λ k. looped (eval vars c) vars (chain (exec k body vars) (exec k (While c body)))) less
+
+-- Counting loops doesn't change how a result ends.
+pub outcome_of-more : (n : ℕ) (r : Result) → outcome_of (more_loops n r) ≡ outcome_of r
+outcome_of-more _ (ends _ _) = refl
+outcome_of-more _ (breaks _) = refl
+outcome_of-more _ starves = refl
+
+pub chain-finished : (r : Result) (next : List ℕ → Result) (vars : List ℕ)
+    → outcome_of r ≡ finished vars → outcome_of (chain r next) ≡ outcome_of (next vars)
+chain-finished (ends loops _) next _ is = grind (is, outcome_of-more loops)
+chain-finished (breaks _) _ _ is = absurd cc
+chain-finished starves _ _ is = absurd cc
+
+pub chain-crashed : (r : Result) (next : List ℕ → Result)
+    → outcome_of r ≡ crashed → outcome_of (chain r next) ≡ crashed
+chain-crashed (ends _ _) _ is = absurd cc
+chain-crashed (breaks _) _ _ = refl
+chain-crashed starves _ is = absurd cc
+
+pub chain-exhausted : (r : Result) (next : List ℕ → Result)
+    → outcome_of r ≡ exhausted → outcome_of (chain r next) ≡ exhausted
+chain-exhausted (ends _ _) _ is = absurd cc
+chain-exhausted (breaks _) _ is = absurd cc
+chain-exhausted starves _ _ = refl
+
+pub looped-positive : (value : ℕ) (vars : List ℕ) (round : Result) → 0 < value
+    → outcome_of (looped (Some value) vars round) ≡ outcome_of round
+looped-positive zero _ _ positive = absurd (omega (positive))
+looped-positive (suc _) _ round _ = outcome_of-more 1 round
+
+-- Skipping one instruction.
+pub run_on-skip : (total : ℕ) (instr : Instr) (code : List Instr) (skip : ℕ) (stack vars : List ℕ)
+    → 0 < skip
+    → run_on total (instr ∷ code) (going skip stack vars) ≡ run_on total code (going (skip - 1) stack vars)
+run_on-skip _ _ _ zero _ _ positive = absurd (omega (positive))
+run_on-skip total _ code (suc skip) stack vars _ =
+    let less : skip ≡ suc skip - 1 = omega in
+    ap (λ n. run_on total code (going n stack vars)) less
+
+pub settle-skipping : (fuel : ℕ) (whole : List Instr) (skip : ℕ) (stack vars : List ℕ) → 0 < skip
+    → settle fuel whole (going skip stack vars) ≡ crashed
+settle-skipping _ _ zero _ _ positive = absurd (omega (positive))
+settle-skipping _ _ (suc _) _ _ _ = refl
+
+-- Going back, with fuel.
+pub settle-back : (fuel : ℕ) (whole : List Instr) (left : ℕ) (stack vars : List ℕ) → 0 < fuel
+    → settle fuel whole (back left stack vars)
+      ≡ settle (fuel - 1) whole (run_on (length whole) (drop (length whole - left) whole) (going zero stack vars))
+settle-back zero _ _ _ _ positive = absurd (omega (positive))
+settle-back (suc fuel) whole left stack vars _ =
+    let less : fuel ≡ suc fuel - 1 = omega in
+    ap (λ k. settle k whole (run_on (length whole) (drop (length whole - left) whole) (going zero stack vars))) less
+
+pub ruleset default_tactic =
+    (auto, with_elements, with_lists, elements, get_elem?-eq-none, append-nil, append_assoc, run_on-failed,
+     run_on-back, run_on-skip, settle-skipping, settle-back, skip_if_zero-positive, choose-positive,
+     rewind-positive, unless_over-fits, unless_over-over, exec-skip, exec-assign, exec-seq, exec-while,
+     chain-finished, chain-crashed, chain-exhausted, looped-positive)
+
+-- ---- `execute`: the theorem, about the code
+
+pub execute-returns-clause-means {𝓁} : execute-returns-clause-means-goal {𝓁}
+execute-returns-clause-means known depth =
+    let program = known.args.program.now in
+    let ran : machine known.args.fuel (compile_stmt program) known.args.vars.old
+        ≡ ending_of known.run.result known.args.vars.new =
+        grind (auto, with_elements, with_lists, append-nil, known.compile_into.ensures.value,
+               known.new-code.ensures.value, known.deref.ensures.value, known.run.ensures.value) in
+    agrees_to (exec depth program known.args.vars.old) known.args.fuel
+      (machine known.args.fuel (compile_stmt program) known.args.vars.old)
+      (ending_of known.run.result known.args.vars.new)
+      ran (agrees depth program known.args.vars.old known.args.fuel)

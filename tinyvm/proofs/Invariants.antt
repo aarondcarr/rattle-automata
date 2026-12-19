@@ -1,0 +1,61 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.tinyvm.crate.given as given
+from Rattle.tinyvm.crate.given use pass-given, run-given
+from Rattle.tinyvm.specs use going, machine, run_on, settle
+from Rattle.tinyvm.types use Assign, Bin, Expr, If, Num, Seq, Skip, Stmt, Var, While
+from RattleGenerated.Prelude use drop, length, ℕ, ◌+◌, ◌≡◌, ◌≤◌
+
+-- How many operators an expression has. Each recursive call is on a smaller one.
+abbrev pub nodes : Expr → ℕ
+nodes (Num _) = 0
+nodes (Var _) = 0
+nodes (Bin _ a b) = nodes a + nodes b + 1
+nodes (If c a b) = nodes c + nodes a + nodes b + 1
+
+abbrev pub stmt_nodes : Stmt → ℕ
+stmt_nodes Skip = 0
+stmt_nodes (Assign _ e) = nodes e + 1
+stmt_nodes (Seq a b) = stmt_nodes a + stmt_nodes b + 1
+stmt_nodes (While c body) = nodes c + stmt_nodes body + 1
+
+abbrev pub Expr-impl-Drop-drop-size : Expr → ℕ
+Expr-impl-Drop-drop-size = nodes
+
+abbrev pub Stmt-impl-Drop-drop-size : Stmt → ℕ
+Stmt-impl-Drop-drop-size = stmt_nodes
+
+abbrev pub impl-Expr-eval-size {𝓁} : given.impl-Expr-eval-size-type {𝓁}
+impl-Expr-eval-size self vars = nodes self.now
+
+abbrev pub impl-Expr-compile_into-size {𝓁} : given.impl-Expr-compile_into-size-type {𝓁}
+impl-Expr-compile_into-size self out = nodes self.now
+
+abbrev pub impl-Stmt-compile_into-size {𝓁} : given.impl-Stmt-compile_into-size-type {𝓁}
+impl-Stmt-compile_into-size self out = stmt_nodes self.now
+
+abbrev pub impl-Stmt-exec-size {𝓁} : given.impl-Stmt-exec-size-type {𝓁}
+impl-Stmt-exec-size self vars depth = depth
+
+-- Running what is left from the state as it is now is the same as the whole pass, and `pc`
+-- numbers the next instruction.
+abbrev pub pass {𝓁} : pass-given {𝓁, _}
+pass = record {
+  loop-instr = λ now.
+      (run_on now.total now.instr-iterator (going now.skip now.stack.old now.vars.old)
+        ≡ run_on now.total now.code.now (going 0 now.args.stack.old now.args.vars.old))
+      × (now.pc + length now.instr-iterator ≡ now.total);
+}
+
+-- A pass from `start` with the fuel that is left gives what the whole run gives.
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  passes = λ now.
+      (settle now.fuel now.code.now
+          (run_on (length now.code.now) (drop now.start now.code.now) (going 0 now.stack now.vars.old))
+        ≡ machine now.args.fuel now.code.now now.args.vars.old)
+      × (now.start ≤ length now.code.now)
+      × (now.total ≡ length now.code.now);
+  passes-measure = λ now. now.fuel;
+}

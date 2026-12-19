@@ -1,0 +1,443 @@
+//! A tiny computer: programs with variables, `if` and `while`, a stack machine with jumps, and a
+//! compiler from one to the other.
+//!
+//! The theorem is `agrees` in `proofs/Lib.antt`: if a program ends with some variables, then the
+//! machine, on the program's compiled code and with enough fuel for the loops, ends with the same
+//! variables, and if the program breaks, the machine crashes. The contracts here tie each function to
+//! the spec that the theorem is about, and `execute` states the theorem about the code itself.
+//!
+//! "Total" means that a function doesn't panic and that it ends. A run can still abort if it runs
+//! out of memory or stack, as any Rattle program can.
+
+#![targets("x86_64-linux")]
+
+/// An operator on two 64-bit words. Arithmetic wraps.
+#[derive(Clone, Copy)]
+pub enum Op {
+    Add,
+    Sub,
+    Mul,
+}
+
+impl Op {
+    #[total]
+    pub fn apply(self, a: u64, b: u64) -> u64
+        ensures { result ≡ specs.apply self a b }
+    {
+        match self {
+            Op::Add => a.wrapping_add(b),
+            Op::Sub => a.wrapping_sub(b),
+            Op::Mul => a.wrapping_mul(b),
+        }
+    }
+}
+
+/// The source language. `Var(i)` is input number `i`. `If(c, a, b)` is `a` if `c` isn't zero, and
+/// `b` if it is. Only the side that is chosen needs a value.
+#[derive(Drop)]
+#[total]
+pub enum Expr {
+    Num(u64),
+    Var(usize),
+    Bin(Op, Box<Expr>, Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+}
+
+/// The machine's language. `Load(i)` pushes input `i`. `Apply` takes the two words on top of the
+/// stack and leaves one. `Jump(n)` skips the next `n` instructions. `JumpIfZero(n)` takes the top
+/// word, and skips the next `n` instructions if it is zero. Jumps only go forward.
+#[derive(Clone, Copy)]
+pub enum Instr {
+    Push(u64),
+    Load(usize),
+    Store(usize),
+    Apply(Op),
+    Jump(usize),
+    JumpIfZero(usize),
+    LoopIfNonZero(usize),
+}
+
+/// A program. It changes the variables.
+#[derive(Drop)]
+#[total]
+pub enum Stmt {
+    Skip,
+    Assign(usize, Expr),
+    Seq(Box<Stmt>, Box<Stmt>),
+    While(Expr, Box<Stmt>),
+}
+
+impl Expr {
+    /// What an expression means, computed directly. It is `None` if it names an input that isn't
+    /// there.
+    #[total]
+    pub fn eval(&self, vars: &[u64]) -> Option<u64>
+        ensures { result ≡ specs.eval vars.now self.now }
+    {
+        match self {
+            Expr::Num(n) => Some(*n),
+            Expr::Var(i) => {
+                if *i < vars.len() {
+                    Some(vars[*i])
+                } else {
+                    None
+                }
+            }
+            Expr::Bin(op, a, b) => match a.eval(vars) {
+                Some(x) => match b.eval(vars) {
+                    Some(y) => Some(op.apply(x, y)),
+                    None => None,
+                },
+                None => None,
+            },
+            Expr::If(c, a, b) => match c.eval(vars) {
+                Some(v) => {
+                    if v == 0 {
+                        b.eval(vars)
+                    } else {
+                        a.eval(vars)
+                    }
+                }
+                None => None,
+            },
+        }
+    }
+
+    /// The compiler. It adds this expression's code to the end of `out`.
+    #[total]
+    pub fn compile_into(&self, out: &mut Vec<Instr>)
+        ensures { out.new ≡ out.old ++ specs.compile self.now }
+    {
+        match self {
+            Expr::Num(n) => out.push(Instr::Push(*n)),
+            Expr::Var(i) => out.push(Instr::Load(*i)),
+            Expr::Bin(op, a, b) => {
+                a.compile_into(out);
+                b.compile_into(out);
+                out.push(Instr::Apply(*op));
+            }
+            Expr::If(c, a, b) => {
+                // c, JumpIfZero over the next part, [a, Jump over b], b
+                c.compile_into(out);
+                let mut then_part = Vec::new();
+                a.compile_into(&mut then_part);
+                let mut else_part = Vec::new();
+                b.compile_into(&mut else_part);
+                then_part.push(Instr::Jump(else_part.len()));
+                out.push(Instr::JumpIfZero(then_part.len()));
+                out.append(&mut then_part);
+                out.append(&mut else_part);
+            }
+        }
+    }
+}
+
+/// What happens after an instruction or a pass: skip this many instructions and go on, go back
+/// to the instruction with this number, or fail.
+#[derive(Clone, Copy)]
+pub enum Signal {
+    Go(usize),
+    Back(usize),
+    Fail,
+}
+
+/// How a run of the machine ends.
+#[derive(Clone, Copy)]
+pub enum Ending {
+    Finished,
+    Crashed,
+    OutOfFuel,
+}
+
+impl Stmt {
+    /// What a program means, computed directly, within a depth. `OutOfFuel` means that the depth
+    /// was too small to say.
+    #[total]
+    pub fn exec(&self, vars: &mut Vec<u64>, depth: usize) -> Ending
+        ensures { specs.outcome_of (specs.exec depth self.now vars.old) ≡ specs.ending_of result vars.new }
+    {
+        if depth == 0 {
+            return Ending::OutOfFuel;
+        }
+        match self {
+            Stmt::Skip => Ending::Finished,
+            Stmt::Assign(i, e) => match e.eval(vars) {
+                Some(v) => {
+                    if *i < vars.len() {
+                        vars[*i] = v;
+                        Ending::Finished
+                    } else {
+                        Ending::Crashed
+                    }
+                }
+                None => Ending::Crashed,
+            },
+            Stmt::Seq(a, b) => match a.exec(vars, depth - 1) {
+                Ending::Finished => b.exec(vars, depth - 1),
+                Ending::Crashed => Ending::Crashed,
+                Ending::OutOfFuel => Ending::OutOfFuel,
+            },
+            Stmt::While(c, body) => match c.eval(vars) {
+                Some(v) => {
+                    if v == 0 {
+                        Ending::Finished
+                    } else {
+                        match body.exec(vars, depth - 1) {
+                            Ending::Finished => self.exec(vars, depth - 1),
+                            Ending::Crashed => Ending::Crashed,
+                            Ending::OutOfFuel => Ending::OutOfFuel,
+                        }
+                    }
+                }
+                None => Ending::Crashed,
+            },
+        }
+    }
+
+    /// The compiler. It adds this program's code to the end of `out`.
+    #[total]
+    pub fn compile_into(&self, out: &mut Vec<Instr>)
+        ensures { out.new ≡ out.old ++ specs.compile_stmt self.now }
+    {
+        match self {
+            Stmt::Skip => {}
+            Stmt::Assign(i, e) => {
+                e.compile_into(out);
+                out.push(Instr::Store(*i));
+            }
+            Stmt::Seq(a, b) => {
+                a.compile_into(out);
+                b.compile_into(out);
+            }
+            Stmt::While(c, body) => {
+                // Jump over the body, [the body, the condition], LoopIfNonZero back to the body
+                let mut inner = Vec::new();
+                body.compile_into(&mut inner);
+                out.push(Instr::Jump(inner.len()));
+                c.compile_into(&mut inner);
+                let n = inner.len();
+                out.append(&mut inner);
+                out.push(Instr::LoopIfNonZero(n));
+            }
+        }
+    }
+}
+
+/// One instruction, which is number `pc` of `total`. After `Fail`, the stack and the variables
+/// are junk.
+#[total]
+pub fn step(instr: Instr, pc: usize, total: usize, stack: &mut Vec<u64>, vars: &mut Vec<u64>) -> Signal
+    requires { pc < total }
+    ensures { specs.step total (total - pc) instr stack.old vars.old ≡ specs.state_of total result stack.new vars.new }
+    ensures in_code { specs.target_of result ≤ pc }
+{
+    match instr {
+        Instr::Push(n) => {
+            stack.push(n);
+            Signal::Go(0)
+        }
+        Instr::Load(i) => {
+            if i < vars.len() {
+                stack.push(vars[i]);
+                Signal::Go(0)
+            } else {
+                Signal::Fail
+            }
+        }
+        Instr::Store(i) => match stack.pop() {
+            Some(v) => {
+                if i < vars.len() {
+                    vars[i] = v;
+                    Signal::Go(0)
+                } else {
+                    Signal::Fail
+                }
+            }
+            None => Signal::Fail,
+        },
+        Instr::Apply(op) => {
+            let b = match stack.pop() {
+                Some(b) => b,
+                None => return Signal::Fail,
+            };
+            let a = match stack.pop() {
+                Some(a) => a,
+                None => return Signal::Fail,
+            };
+            stack.push(op.apply(a, b));
+            Signal::Go(0)
+        }
+        Instr::Jump(n) => Signal::Go(n),
+        Instr::JumpIfZero(n) => match stack.pop() {
+            Some(v) => {
+                if v == 0 {
+                    Signal::Go(n)
+                } else {
+                    Signal::Go(0)
+                }
+            }
+            None => Signal::Fail,
+        },
+        Instr::LoopIfNonZero(n) => match stack.pop() {
+            Some(v) => {
+                if v == 0 {
+                    Signal::Go(0)
+                } else if n <= pc {
+                    Signal::Back(pc - n)
+                } else {
+                    Signal::Fail
+                }
+            }
+            None => Signal::Fail,
+        },
+    }
+}
+
+/// One pass: `code`, which starts at instruction `start` of `total`, from first to last, until
+/// it ends, fails or goes back.
+#[total]
+pub fn pass(code: &[Instr], start: usize, total: usize, stack: &mut Vec<u64>, vars: &mut Vec<u64>) -> Signal
+    requires { start + length code.now ≡ total }
+    ensures {
+        specs.run_on total code.now (specs.going 0 stack.old vars.old)
+        ≡ specs.state_of total result stack.new vars.new
+    }
+    ensures in_code { specs.target_of result ≤ total }
+{
+    let mut skip = 0;
+    let mut pc = start;
+    for &instr in code {
+        if skip > 0 {
+            skip -= 1;
+        } else {
+            match step(instr, pc, total, stack, vars) {
+                Signal::Go(n) => {
+                    skip = n;
+                }
+                Signal::Back(target) => return Signal::Back(target),
+                Signal::Fail => return Signal::Fail,
+            }
+        }
+        pc += 1;
+    }
+    Signal::Go(skip)
+}
+
+/// The machine. It runs `code` from the first instruction on an empty stack. Each time that it
+/// goes back costs one of `fuel`, so it always ends.
+#[total]
+pub fn run(code: &[Instr], vars: &mut Vec<u64>, mut fuel: usize) -> Ending
+    ensures { specs.machine fuel code.now vars.old ≡ specs.ending_of result vars.new }
+{
+    let total = code.len();
+    let mut stack = Vec::new();
+    let mut start = 0;
+    'passes: loop {
+        match pass(&code[start..], start, total, &mut stack, vars) {
+            Signal::Go(skip) => {
+                if skip > 0 {
+                    return Ending::Crashed;
+                }
+                return Ending::Finished;
+            }
+            Signal::Fail => return Ending::Crashed,
+            Signal::Back(target) => {
+                if fuel == 0 {
+                    return Ending::OutOfFuel;
+                }
+                fuel -= 1;
+                start = target;
+            }
+        }
+    }
+}
+
+/// Compiles a program, and runs the code.
+#[total]
+pub fn execute(program: &Stmt, vars: &mut Vec<u64>, fuel: usize) -> Ending
+    ensures runs { specs.machine fuel (specs.compile_stmt program.now) vars.old ≡ specs.ending_of result vars.new }
+    ensures means {
+        (depth : ℕ) → specs.Agrees (specs.exec depth program.now vars.old) fuel (specs.ending_of result vars.new)
+    }
+{
+    let mut code = Vec::new();
+    program.compile_into(&mut code);
+    run(&code, vars, fuel)
+}
+
+#[unconfined]
+fn show(label: &str, ending: Ending, vars: &[u64]) {
+    match ending {
+        Ending::Finished => {
+            if vars.len() > 1 {
+                println!("{}finished, result {}", label, vars[1]);
+            } else {
+                println!("{}finished", label);
+            }
+        }
+        Ending::Crashed => println!("{}crashed", label),
+        Ending::OutOfFuel => println!("{}out of fuel", label),
+    }
+}
+
+#[unconfined]
+fn both(name: &str, program: &Stmt, n: u64) {
+    println!("{} with n = {}", name, n);
+    let mut vars = Vec::new();
+    vars.push(n);
+    vars.push(0u64);
+    let ending = program.exec(&mut vars, 1000);
+    show("  direct:  ", ending, &vars);
+
+    let mut vars = Vec::new();
+    vars.push(n);
+    vars.push(0u64);
+    let ending = execute(program, &mut vars, 1000);
+    show("  machine: ", ending, &vars);
+}
+
+#[unconfined]
+fn main() {
+    // Variable 0 is n, and variable 1 is the result.
+    // result = 1; while n { result = result * n; n = n - 1 }
+    let factorial = Stmt::Seq(
+        Box::new(Stmt::Assign(1, Expr::Num(1))),
+        Box::new(Stmt::While(
+            Expr::Var(0),
+            Box::new(Stmt::Seq(
+                Box::new(Stmt::Assign(1, Expr::Bin(Op::Mul, Box::new(Expr::Var(1)), Box::new(Expr::Var(0))))),
+                Box::new(Stmt::Assign(0, Expr::Bin(Op::Sub, Box::new(Expr::Var(0)), Box::new(Expr::Num(1))))),
+            )),
+        )),
+    );
+    both("factorial", &factorial, 5);
+    both("factorial", &factorial, 20);
+
+    // result = 0; while n { result = result + n * n; n = n - 1 }
+    let squares = Stmt::Seq(
+        Box::new(Stmt::Assign(1, Expr::Num(0))),
+        Box::new(Stmt::While(
+            Expr::Var(0),
+            Box::new(Stmt::Seq(
+                Box::new(Stmt::Assign(
+                    1,
+                    Expr::Bin(
+                        Op::Add,
+                        Box::new(Expr::Var(1)),
+                        Box::new(Expr::Bin(Op::Mul, Box::new(Expr::Var(0)), Box::new(Expr::Var(0)))),
+                    ),
+                )),
+                Box::new(Stmt::Assign(0, Expr::Bin(Op::Sub, Box::new(Expr::Var(0)), Box::new(Expr::Num(1))))),
+            )),
+        )),
+    );
+    both("sum of squares up to n", &squares, 100);
+
+    // while 1 { }
+    let forever = Stmt::While(Expr::Num(1), Box::new(Stmt::Skip));
+    both("a loop that never ends", &forever, 0);
+
+    // variable 7 = n
+    let broken = Stmt::Assign(7, Expr::Var(0));
+    both("a write to a variable that isn't there", &broken, 3);
+}

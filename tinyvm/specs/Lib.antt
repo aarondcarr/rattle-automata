@@ -1,0 +1,239 @@
+-- What the tiny computer means. Words are natural numbers below 2 ^ 64.
+-- A stack is a list with its top at the end, as a `Vec` that is pushed and popped.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.tinyvm.types use
+    Add, Apply, Assign, Back, Bin, Crashed, Ending, Expr, Fail, Finished, Go, If, Instr, Jump, JumpIfZero,
+    Load, LoopIfNonZero, Mul, Num, Op, OutOfFuel, Push, Seq, Signal, Skip, Stmt, Store, Sub, Var, While
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, length, ltb, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, set, take
+
+-- ---- Expressions
+
+-- Each is the term in the contract of the library's `wrapping_` method.
+abbrev pub apply : Op → ℕ → ℕ → ℕ
+apply Add a b = (a + b) % 2 ^ 64
+apply Sub a b = (a + 2 ^ 64 - b) % 2 ^ 64
+apply Mul a b = (a * b) % 2 ^ 64
+
+-- An operator on two results. There is a value only if both sides have one.
+abbrev pub apply_both : Op → Option ℕ → Option ℕ → Option ℕ
+apply_both _ None _ = None
+apply_both _ (Some _) None = None
+apply_both op (Some a) (Some b) = Some (apply op a b)
+
+-- `if`, from the condition's result and each side's. Only the chosen side has to have a value.
+abbrev pub choose : Option ℕ → Option ℕ → Option ℕ → Option ℕ
+choose None _ _ = None
+choose (Some zero) _ otherwise = otherwise
+choose (Some (suc _)) then _ = then
+
+-- `None` means that the expression needs a variable that isn't there.
+abbrev pub eval : List ℕ → Expr → Option ℕ
+eval _ (Num n) = Some n
+eval vars (Var i) = get_elem? vars i
+eval vars (Bin op a b) = apply_both op (eval vars a) (eval vars b)
+eval vars (If c a b) = choose (eval vars c) (eval vars a) (eval vars b)
+
+-- ---- Programs
+
+-- The variables with number `i` set, if there is such a variable.
+abbrev pub stored : ℕ → List ℕ → ℕ → Option (List ℕ)
+stored i vars value = cond (ltb i (length vars)) (Some (set vars i value)) None
+
+-- What a program does, within a depth. `loops` counts how often a `while` went round.
+pub data Result : Type 0 where
+  ends : (loops : ℕ) → (vars : List ℕ) → Result
+  breaks : (loops : ℕ) → Result
+  starves : Result
+
+abbrev pub kept : Option (List ℕ) → Result
+kept None = breaks zero
+kept (Some vars) = ends zero vars
+
+abbrev pub assigned : ℕ → List ℕ → Option ℕ → Result
+assigned _ _ None = breaks zero
+assigned i vars (Some value) = kept (stored i vars value)
+
+abbrev pub more_loops : ℕ → Result → Result
+more_loops n (ends loops vars) = ends (n + loops) vars
+more_loops n (breaks loops) = breaks (n + loops)
+more_loops _ starves = starves
+
+-- One result, and then what follows from the variables that it leaves.
+abbrev pub chain : Result → (List ℕ → Result) → Result
+chain (ends loops vars) next = more_loops loops (next vars)
+chain (breaks loops) _ = breaks loops
+chain starves _ = starves
+
+-- `while`, from the condition's result and what one more round and the rest of the loop do.
+abbrev pub looped : Option ℕ → List ℕ → Result → Result
+looped None _ _ = breaks zero
+looped (Some zero) vars _ = ends zero vars
+looped (Some (suc _)) _ round = more_loops 1 round
+
+-- What a program means. `depth` bounds how deeply this definition may recur, so it always ends;
+-- `starves` means that the depth was too small to say.
+abbrev pub exec : ℕ → Stmt → List ℕ → Result
+exec zero _ _ = starves
+exec (suc _) Skip vars = ends zero vars
+exec (suc _) (Assign i e) vars = assigned i vars (eval vars e)
+exec (suc depth) (Seq a b) vars = chain (exec depth a vars) (exec depth b)
+exec (suc depth) (While c body) vars =
+    looped (eval vars c) vars (chain (exec depth body vars) (exec depth (While c body)))
+
+-- ---- The machine
+
+-- The machine between two instructions. It has failed, or it has this many instructions to skip,
+-- or it is going back to where `left` instructions are left.
+pub data State : Type 0 where
+  failed : State
+  going : (skip : ℕ) → (stack vars : List ℕ) → State
+  back : (left : ℕ) → (stack vars : List ℕ) → State
+
+abbrev pub top : List ℕ → Option ℕ
+top stack = get_elem? stack (length stack - 1)
+
+abbrev pub below : List ℕ → List ℕ
+below stack = take (length stack - 1) stack
+
+-- A stack with one more result on top, if there is one.
+abbrev pub with_value : List ℕ → List ℕ → Option ℕ → State
+with_value _ _ None = failed
+with_value stack vars (Some value) = going zero (stack ++ [ value ]) vars
+
+-- `Apply`, once the right operand `b` is off the stack, given the top of what is left.
+abbrev pub apply_left : Op → List ℕ → List ℕ → ℕ → Option ℕ → State
+apply_left _ _ _ _ None = failed
+apply_left op rest vars b (Some a) = going zero (rest ++ [ apply op a b ]) vars
+
+-- `Apply`, given the top of the stack.
+abbrev pub apply_right : Op → List ℕ → List ℕ → Option ℕ → State
+apply_right _ _ _ None = failed
+apply_right op stack vars (Some b) = apply_left op (below (below stack)) vars b (top (below stack))
+
+abbrev pub skip_if_zero : ℕ → ℕ → ℕ
+skip_if_zero n zero = n
+skip_if_zero _ (suc _) = zero
+
+-- `JumpIfZero`, given the top of the stack and what is below it.
+abbrev pub branch : ℕ → List ℕ → List ℕ → Option ℕ → State
+branch _ _ _ None = failed
+branch n rest vars (Some value) = going (skip_if_zero n value) rest vars
+
+abbrev pub keep : List ℕ → Option (List ℕ) → State
+keep _ None = failed
+keep rest (Some vars) = going zero rest vars
+
+-- `Store`, given the top of the stack and what is below it.
+abbrev pub store_top : ℕ → List ℕ → List ℕ → Option ℕ → State
+store_top _ _ _ None = failed
+store_top i rest vars (Some value) = keep rest (stored i vars value)
+
+-- A state, unless `over` isn't zero.
+abbrev pub unless_over : ℕ → State → State
+unless_over zero state = state
+unless_over (suc _) _ = failed
+
+-- `LoopIfNonZero`, given the top of the stack and what is below it. It goes back `n`
+-- instructions, which fails if the code doesn't start that far back.
+abbrev pub rewind : (total left n : ℕ) → List ℕ → List ℕ → Option ℕ → State
+rewind _ _ _ _ _ None = failed
+rewind _ _ _ rest vars (Some zero) = going zero rest vars
+rewind total left n rest vars (Some (suc _)) = unless_over ((left + n) - total) (back (left + n) rest vars)
+
+-- One instruction, in code of `total` instructions of which `left` are left, this one too. It
+-- fails if the stack holds too few words, or a variable isn't there.
+abbrev pub step : (total left : ℕ) → Instr → List ℕ → List ℕ → State
+step _ _ (Push n) stack vars = going zero (stack ++ [ n ]) vars
+step _ _ (Load i) stack vars = with_value stack vars (get_elem? vars i)
+step _ _ (Store i) stack vars = store_top i (below stack) vars (top stack)
+step _ _ (Apply op) stack vars = apply_right op stack vars (top stack)
+step _ _ (Jump n) stack vars = going n stack vars
+step _ _ (JumpIfZero n) stack vars = branch n (below stack) vars (top stack)
+step total left (LoopIfNonZero n) stack vars = rewind total left n (below stack) vars (top stack)
+
+-- One pass: the code from first to last, until it ends, fails or goes back.
+abbrev pub run_on : (total : ℕ) → List Instr → State → State
+run_on _ [] state = state
+run_on _ (_ ∷ _) failed = failed
+run_on _ (_ ∷ _) (back left stack vars) = back left stack vars
+run_on total (_ ∷ code) (going (suc skip) stack vars) = run_on total code (going skip stack vars)
+run_on total (instr ∷ code) (going zero stack vars) =
+    run_on total code (step total (suc (length code)) instr stack vars)
+
+-- What a run of the machine gives.
+pub data Outcome : Type 0 where
+  finished : (vars : List ℕ) → Outcome
+  crashed : Outcome
+  exhausted : Outcome
+
+-- The passes after a first one. Each time that it goes back costs one of `fuel`, so it always
+-- ends. A jump past the end is a failure.
+abbrev pub settle : (fuel : ℕ) → List Instr → State → Outcome
+settle _ _ failed = crashed
+settle _ _ (going zero _ vars) = finished vars
+settle _ _ (going (suc _) _ _) = crashed
+settle zero _ (back _ _ _) = exhausted
+settle (suc fuel) whole (back left stack vars) =
+    settle fuel whole (run_on (length whole) (drop (length whole - left) whole) (going zero stack vars))
+
+-- The machine, from the first instruction on an empty stack.
+abbrev pub machine : (fuel : ℕ) → List Instr → List ℕ → Outcome
+machine fuel code vars = settle fuel code (run_on (length code) code (going zero [] vars))
+
+-- ---- What the code returns, as the machine's states
+
+-- A `Back` names an instruction by its number, and a state by how many are left.
+abbrev pub state_of : (total : ℕ) → Signal → List ℕ → List ℕ → State
+state_of _ (Go skip) stack vars = going skip stack vars
+state_of total (Back target) stack vars = back (total - target) stack vars
+state_of _ Fail _ _ = failed
+
+abbrev pub target_of : Signal → ℕ
+target_of (Go _) = zero
+target_of (Back target) = target
+target_of Fail = zero
+
+abbrev pub ending_of : Ending → List ℕ → Outcome
+ending_of Finished vars = finished vars
+ending_of Crashed _ = crashed
+ending_of OutOfFuel _ = exhausted
+
+-- A result, without its count of loops.
+abbrev pub outcome_of : Result → Outcome
+outcome_of (ends _ vars) = finished vars
+outcome_of (breaks _) = crashed
+outcome_of starves = exhausted
+
+-- What it is for a run of the machine with this fuel to agree with what a program means: with
+-- enough fuel for the loops, it finishes with the same variables, or crashes if the program
+-- breaks. A result that starves says nothing.
+abbrev pub Agrees : Result → (fuel : ℕ) → Outcome → Type 0
+Agrees (ends loops vars) fuel outcome = loops ≤ fuel → outcome ≡ finished vars
+Agrees (breaks loops) fuel outcome = loops ≤ fuel → outcome ≡ crashed
+Agrees starves _ _ = ⊤
+
+-- ---- The compiler
+
+-- `if`: the condition, a jump over the next part if it is zero, the first side with a jump over
+-- the second, and the second side.
+abbrev pub compile : Expr → List Instr
+compile (Num n) = [ Push n ]
+compile (Var i) = [ Load i ]
+compile (Bin op a b) = compile a ++ (compile b ++ [ Apply op ])
+compile (If c a b) =
+    compile c
+    ++ (JumpIfZero (length (compile a ++ [ Jump (length (compile b)) ]))
+        ∷ ((compile a ++ [ Jump (length (compile b)) ]) ++ compile b))
+
+-- `while`: a jump over the body to the condition, the body, the condition, and a jump back to
+-- the body if it isn't zero.
+abbrev pub compile_stmt : Stmt → List Instr
+compile_stmt Skip = []
+compile_stmt (Assign i e) = compile e ++ [ Store i ]
+compile_stmt (Seq a b) = compile_stmt a ++ compile_stmt b
+compile_stmt (While c body) =
+    Jump (length (compile_stmt body))
+    ∷ ((compile_stmt body ++ compile c) ++ [ LoopIfNonZero (length (compile_stmt body ++ compile c)) ])
